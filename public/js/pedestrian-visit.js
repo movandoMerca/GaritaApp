@@ -26,7 +26,7 @@
     const status = document.getElementById('dpi-status');
     const errors = document.getElementById('dpi-errors');
     const progress = document.getElementById('dpi-progress');
-    const fields = ['Primer_Nombre', 'Segundo_Nombre', 'Primer_Apellido', 'Segundo_Apellido', 'cui', 'Fecha_nac'];
+    const fields = ['Primer_Nombre', 'Segundo_Nombre', 'Primer_Apellido', 'Segundo_Apellido', 'cui'];
     const cameraKey = 'garita-dpi-camera-' + form.dataset.user;
 
     let stream = null;
@@ -39,7 +39,9 @@
     let opening = false;
     let originalCanvas = null;
     let editingCurrent = false;
-    const manualFields = new Set();
+    let cropPending = false;
+    let identityReady = false;
+    let readingGeneration = 0;
 
     function message(text) { status.textContent = text; }
 
@@ -50,15 +52,30 @@
         document.getElementById(field + '-ocr').textContent = detail || '';
     }
 
-    fields.forEach(field => document.getElementById(field).addEventListener('input', () => {
-        manualFields.add(field);
-        fieldStatus(field, 'manual', 'Editado manualmente.');
-    }));
+    function updateSave() {
+        save.disabled = busy || cropPending || !photo || !identityReady || !document.getElementById('pedestrian-resident').value;
+    }
+
+    function applyAnalysis(result) {
+        identityReady = result.complete;
+        fields.forEach(field => {
+            const input = document.getElementById(field);
+            const metadata = result.fields[field];
+            const group = Object.entries(DpiParser.groups).find(([, names]) => names.includes(field))[0];
+            const confirmed = result.groups[group].status === 'recognized';
+            input.value = confirmed ? result.values[field] : '';
+            fieldStatus(field, confirmed ? metadata.status : 'review', confirmed ? '' : 'Tome otra foto si el dato no se puede confirmar.');
+            if (field === 'cui' && !/^[0-9]{13}$/.test(input.value)) identityReady = false;
+            if (input.required && !input.value || input.value.length > input.maxLength && input.maxLength > 0) identityReady = false;
+        });
+        updateSave();
+    }
 
     function readingControls(disabled) {
         retry.disabled = edit.disabled = retake.disabled = disabled;
         nativeStart.disabled = start.disabled = camera.disabled = disabled;
-        save.disabled = disabled || !photo;
+        updateSave();
+        if (disabled) save.disabled = true;
     }
 
     function discardWorker() {
@@ -265,17 +282,11 @@
     }
 
     async function normalizePhotoFile(file) {
-        const maxDimension = 2400;
         let source;
         let bitmap = null;
         if (window.createImageBitmap) {
             try {
-                const probe = await createImageBitmap(file);
-                const resize = {};
-                if (probe.width >= probe.height && probe.width > maxDimension) resize.resizeWidth = maxDimension;
-                else if (probe.height > maxDimension) resize.resizeHeight = maxDimension;
-                probe.close();
-                bitmap = await createImageBitmap(file, Object.assign({ imageOrientation: 'from-image', resizeQuality: 'high' }, resize));
+                bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
                 source = bitmap;
             } catch (_) {
                 source = null;
@@ -287,7 +298,7 @@
             try { source = await loadImage(fallbackUrl); } catch (_) { throw new Error('El archivo no es una imagen que se pueda abrir.'); }
         }
         try {
-            const canvas = fitCanvas(source, maxDimension);
+            const canvas = fitCanvas(source, source.naturalWidth || source.width);
             return await canvasBlob(canvas, undefined, 'image/png');
         } finally {
             if (bitmap) bitmap.close();
@@ -305,6 +316,8 @@
 
     async function editPhoto(file, currentPhoto) {
         if (busy) return;
+        cropPending = true;
+        save.disabled = true;
         busy = true;
         nativeStart.disabled = start.disabled = camera.disabled = true;
         useCrop.disabled = true;
@@ -322,7 +335,7 @@
             cropper = new Cropper(cropImage, {
                 aspectRatio: 1.586,
                 viewMode: 1,
-                autoCropArea: currentPhoto ? 1 : 0.92,
+                autoCropArea: 1,
                 responsive: true,
                 restore: false,
                 guides: true,
@@ -342,6 +355,7 @@
             nativeStart.hidden = false;
             backReview.hidden = !photo;
         } catch (error) {
+            cropPending = false;
             message(error.message || 'No se pudo preparar la foto. Puede volver a tomarla.');
             cropPanel.hidden = true;
             if (photo) {
@@ -354,28 +368,38 @@
             nativeStart.disabled = false;
             start.disabled = false;
             camera.disabled = false;
+            updateSave();
         }
     }
 
     async function getWorker() {
-        if (!worker) {
-            const base = form.dataset.ocrBase;
-            worker = await Tesseract.createWorker('spa', 1, {
-                workerPath: base + '/worker.min.js', corePath: base + '/core', langPath: base + '/lang'
-            }, { load_system_dawg: '0', load_freq_dawg: '0' });
-        }
-        return worker;
+        if (worker) return worker;
+        const base = form.dataset.ocrBase;
+        let expired = false, timer;
+        const generation = readingGeneration;
+        const loading = Tesseract.createWorker('spa', 1, {
+            workerPath: base + '/worker.min.js', corePath: base + '/core', langPath: base + '/lang'
+        }, { load_system_dawg: '0', load_freq_dawg: '0' }).then(current => {
+            if (expired || generation !== readingGeneration) { current.terminate(); throw new Error('DPI_WORKER_TIMEOUT'); }
+            return current;
+        });
+        try {
+            worker = await Promise.race([loading, new Promise((_, reject) => {
+                timer = setTimeout(() => { expired = true; reject(new Error('DPI_WORKER_TIMEOUT')); }, 30000);
+            })]);
+            return worker;
+        } finally { clearTimeout(timer); }
     }
 
-    async function readPhoto(canvas, blob, replace) {
+    async function readPhoto(canvas, blob) {
         busy = true;
-        if (replace !== false) {
-            manualFields.clear();
-            fields.forEach(field => {
-                document.getElementById(field).value = '';
-                fieldStatus(field, 'missing', '');
-            });
-        }
+        cropPending = false;
+        identityReady = false;
+        const generation = ++readingGeneration;
+        fields.forEach(field => {
+            document.getElementById(field).value = '';
+            fieldStatus(field, 'missing', '');
+        });
         originalCanvas = canvas;
         photo = blob;
         readingControls(true);
@@ -395,48 +419,33 @@
         try {
             message('Preparando lectura del DPI…');
             const ocr = await getWorker();
+            if (generation !== readingGeneration) return;
             const result = await DpiOcr.read(canvas, ocr, {
                 onProgress: (pass, section) => {
-                    progress.value = (pass - 1) / 9;
-                    message('Leyendo ' + section + ' (' + pass + '/9)…');
+                    if (generation !== readingGeneration) return;
+                    progress.value = (pass - 1) / 8;
+                    message('Leyendo ' + section + ' (' + pass + '/8)…');
                 },
+                onAnalysis: result => { if (generation === readingGeneration) applyAnalysis(result); },
                 onStop: discardWorker
             });
-            fields.forEach(field => {
-                if (manualFields.has(field)) return;
-                const input = document.getElementById(field);
-                const metadata = result.fields[field];
-                // A failed retry of the same image must not erase an earlier value.
-                const confirmedEmptyOtherName = field === 'Segundo_Nombre' && !result.values[field] &&
-                    result.groups.names.status === 'recognized';
-                if (result.values[field] || replace !== false || confirmedEmptyOtherName) input.value = result.values[field];
-                let state = metadata.status;
-                if (input.value && !result.values[field]) state = 'review';
-                const detail = state === 'review' ? (metadata.conflict ? 'Lecturas diferentes: revise este dato.' : 'Lectura dudosa: revise este dato.') :
-                    state === 'missing' && input.required ? 'No se pudo leer. Complete este dato.' : '';
-                fieldStatus(field, state, detail);
-            });
-            const required = fields.filter(field => document.getElementById(field).required);
-            const complete = required.every(field => {
-                const input = document.getElementById(field);
-                return input.value && input.validity.valid && ['recognized', 'manual'].includes(input.dataset.ocrState);
-            });
-            const anyValue = fields.some(field => document.getElementById(field).value);
-            if (!anyValue) {
-                message('La lectura no pudo completarse. Conserve la foto y complete los datos manualmente o reintente la lectura.');
-            } else if (complete) {
-                message('Lectura terminada. Revise los datos antes de guardar.');
-            } else {
-                message('Lectura parcial. Revise los campos marcados antes de guardar.' +
-                    (result.timedOut ? ' Se alcanzó el límite de 30 segundos; puede reintentar sobre esta foto.' : ''));
-            }
-        } catch (_) {
-            message('La lectura no pudo completarse. La foto sigue en la página; complete los datos manualmente o reintente la lectura.');
+            if (generation !== readingGeneration) return;
+            applyAnalysis(result);
+            if (result.error || result.timedOut) identityReady = false;
+            message(identityReady ? 'Lectura terminada. Revise los datos antes de guardar.' :
+                'No se pudieron confirmar todos los datos. Ajuste el encuadre o tome otra foto del DPI.');
+        } catch (error) {
+            console.warn('[dpi] Fallo de lectura.', {type:error.name});
+            if (generation !== readingGeneration) return;
+            identityReady = false;
+            message('No se pudo completar la lectura. Ajuste el encuadre o tome otra foto del DPI.');
             discardWorker();
         } finally {
-            busy = false;
-            progress.hidden = true;
-            readingControls(false);
+            if (generation === readingGeneration) {
+                busy = false;
+                progress.hidden = true;
+                readingControls(false);
+            }
         }
     }
 
@@ -508,13 +517,13 @@
             nativeStart.disabled = false;
             start.disabled = false;
             camera.disabled = false;
-            save.disabled = !photo;
+            updateSave();
         }
     }
 
     form.addEventListener('submit', async function (event) {
         event.preventDefault();
-        if (busy || !photo || !form.reportValidity()) return;
+        if (busy || !identityReady || !photo || !form.reportValidity()) return;
         busy = true;
         readingControls(true);
         errors.hidden = true;
@@ -582,6 +591,8 @@
     document.getElementById('dpi-zoom-out').addEventListener('click', () => { if (cropper) cropper.zoom(-0.1); });
     document.getElementById('dpi-zoom-in').addEventListener('click', () => { if (cropper) cropper.zoom(0.1); });
     document.getElementById('dpi-cancel-crop').addEventListener('click', () => {
+        cropPending = false;
+        updateSave();
         destroyCropper();
         cropPanel.hidden = true;
         if (photo) {
@@ -622,6 +633,7 @@
         }
     });
     window.addEventListener('pagehide', () => {
+        readingGeneration++;
         stopCamera();
         discardWorker();
         destroyCropper();
@@ -631,5 +643,6 @@
     showCaptureMode();
     $('#pedestrian-resident').select2({ width: '100%', placeholder: 'Buscar por nombre o código de casa' }).on('change', function () {
         document.getElementById('pedestrian-address').value = this.selectedOptions[0] ? this.selectedOptions[0].dataset.address || '' : '';
+        updateSave();
     });
 }());

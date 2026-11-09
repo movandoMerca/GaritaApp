@@ -43,7 +43,7 @@ class VisitRegistrationTest extends TestCase
     {
         return array_merge([
             'Primer_Nombre' => 'MARÍA', 'Segundo_Nombre' => 'LUCÍA', 'Primer_Apellido' => 'PÉREZ',
-            'Segundo_Apellido' => 'LÓPEZ', 'cui' => '1234 56789 0101', 'Fecha_nac' => '1990-08-09',
+            'Segundo_Apellido' => 'LÓPEZ', 'cui' => '1234 56789 0101',
             'residente' => 1,
             'photo_dpi' => UploadedFile::fake()->createWithContent('dpi.png', base64_decode(
                 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII='
@@ -316,10 +316,11 @@ class VisitRegistrationTest extends TestCase
     {
         $this->get(route('create.pedestrian.visits'))->assertOk()->assertSee('Registro de visita peatonal');
         $response = $this->postJson(route('save.pedestrian.visits'), $this->pedestrian([
-            'tipo_visita' => 'vehicular', 'es_repartidor' => 1, 'Placa' => 'IGNORED',
+            'tipo_visita' => 'vehicular', 'es_repartidor' => 1, 'Placa' => 'IGNORED', 'Fecha_nac' => 'invalid-date',
         ]))->assertCreated();
         $visit = Visit::findOrFail($response->json('id'));
         $this->assertSame('peatonal', $visit->tipo_visita);
+        $this->assertSame('', $visit->Fecha_nac);
         $this->assertFalse($visit->es_repartidor);
         $this->assertSame('1234567890101', $visit->cui);
         foreach (['Placa', 'numeroDocumento', 'tipoLicencia', 'Fecha_vencimiento', 'cono'] as $field) {
@@ -398,7 +399,7 @@ class VisitRegistrationTest extends TestCase
     {
         $this->postJson(route('save.pedestrian.visits'), $this->pedestrian(['cui' => '123']))->assertStatus(422)->assertJsonValidationErrors('cui');
         $this->postJson(route('save.pedestrian.visits'), $this->pedestrian(['photo_dpi' => null]))->assertStatus(422)->assertJsonValidationErrors('photo_dpi');
-        $this->postJson(route('save.pedestrian.visits'), $this->pedestrian(['Fecha_nac' => '1990-02-30']))->assertStatus(422)->assertJsonValidationErrors('Fecha_nac');
+        // Birth values from old clients are ignored, including invalid dates.
         DB::table('residentes')->where('id', 1)->update(['estado' => 0]);
         $this->postJson(route('save.pedestrian.visits'), $this->pedestrian())->assertStatus(422)->assertJsonValidationErrors('residente');
         $this->get(route('create.pedestrian.visits'))->assertDontSee('A-12');

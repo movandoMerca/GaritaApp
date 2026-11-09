@@ -7,7 +7,7 @@
     const groups = {
         names: ['Primer_Nombre', 'Segundo_Nombre'],
         surnames: ['Primer_Apellido', 'Segundo_Apellido'],
-        cui: ['cui'], birth: ['Fecha_nac']
+        cui: ['cui']
     };
 
     function plain(value) {
@@ -127,15 +127,10 @@
         const text = input.text || '';
         const names = splitNames(nameLines(section(input.names || text, 'names', !!input.names)), false);
         const surnames = splitNames(nameLines(section(input.surnames || text, 'surnames', !!input.surnames)), true);
-        const birthText = section(input.birth || text, 'birth', !!input.birth);
-        let birth = date(birthText);
-        const now = new Date();
-        const today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
-        if (birth > today) birth = '';
         return {
             Primer_Nombre: names[0], Segundo_Nombre: names[1],
             Primer_Apellido: surnames[0], Segundo_Apellido: surnames[1],
-            cui: cui(input.cui || '') || cui(text), Fecha_nac: birth
+            cui: cui(input.cui || '') || cui(text)
         };
     }
 
@@ -153,19 +148,15 @@
                 const key = JSON.stringify(parts.map(part => part.normalize('NFC').toUpperCase()));
                 let confidence = Number(sample.confidence && typeof sample.confidence === 'object' ? sample.confidence[group] : sample.confidence) || 0;
                 const clipped = typeof sample.clipped === 'object' ? sample.clipped[group] : sample.clipped;
-                if (clipped || sample.unanchored) confidence = Math.min(confidence, 45);
+                const unanchored = typeof sample.unanchored === 'object' ? sample.unanchored[group] : sample.unanchored;
+                if (clipped || unanchored) confidence = Math.min(confidence, 45);
                 const variant = variants.get(key) || { parts, confidence: 0, sources: new Set(), credible: new Set() };
-                if (group === 'birth') {
-                    const birthText = section(sample.birth || sample.text || (typeof sample === 'string' ? sample : ''), 'birth', !!sample.birth);
-                    const dates = (plain(birthText).match(new RegExp(datePattern.source, 'g')) || []).map(date).filter(Boolean);
-                    if (new Set(dates).size > 1) variant.ambiguous = true;
-                }
                 if (confidence >= variant.confidence) variant.parts = parts;
                 variant.confidence = Math.max(variant.confidence, confidence);
                 variant.sources.add(sample.source || index);
                 // Numeric whitelists can return zero confidence even for a correct 13-digit row.
                 // They may corroborate a strong full-page candidate, but never become strong on their own.
-                if (confidence >= 60 || (group === 'cui' && sample.confidenceMissing && !clipped)) variant.credible.add(sample.source || index);
+                if (confidence >= 60 || (group === 'cui' && sample.confidenceMissing && !clipped && !unanchored)) variant.credible.add(sample.source || index);
                 variants.set(key, variant);
             });
             const candidates = Array.from(variants.values()).sort((a, b) =>

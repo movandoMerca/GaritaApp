@@ -5,7 +5,7 @@ const path = require('node:path');
 const http = require('node:http');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
 const root = path.resolve(__dirname, '../..');
-const fieldNames = ['Primer_Nombre', 'Segundo_Nombre', 'Primer_Apellido', 'Segundo_Apellido', 'cui', 'Fecha_nac'];
+const fieldNames = ['Primer_Nombre', 'Segundo_Nombre', 'Primer_Apellido', 'Segundo_Apellido', 'cui'];
 
 function harness() {
     const view = fs.readFileSync(path.join(root, 'resources/views/visits/pedestrian.blade.php'), 'utf8');
@@ -147,7 +147,7 @@ async function done(page) {
             { name: 'tres nombres en tres filas en formato antiguo', old: true, names: ['JUAN', 'CARLOS', 'ALEJANDRO'] },
             { name: 'tres nombres en tres filas en formato bilingüe', names: ['JUAN', 'CARLOS', 'ALEJANDRO'] }
         ];
-        const standard = { Primer_Nombre: 'MARIA', Segundo_Nombre: 'LUCIA', Primer_Apellido: 'PEREZ', Segundo_Apellido: 'LOPEZ', cui: '1234567890101', Fecha_nac: '1997-07-17' };
+        const standard = { Primer_Nombre: 'MARIA', Segundo_Nombre: 'LUCIA', Primer_Apellido: 'PEREZ', Segundo_Apellido: 'LOPEZ', cui: '1234567890101' };
         const expected = Object.assign({}, standard);
         await page.evaluate(async () => {
             window.realWorker = await Tesseract.createWorker('spa', 1, { workerPath: '/vendor/tesseract/worker.min.js', corePath: '/vendor/tesseract/core', langPath: '/vendor/tesseract/lang' },
@@ -169,7 +169,7 @@ async function done(page) {
             console.log(sample.name + ': ' + JSON.stringify({ values: result.values, complete: result.complete, passes: result.passes, elapsed: result.elapsed }));
             assert.deepEqual(result.values, expected, sample.name + ': ' + JSON.stringify(result.samples));
             assert.equal(result.complete, true, sample.name + ': ' + JSON.stringify(result.samples));
-            assert.ok(result.passes <= 9);
+            assert.ok(result.passes <= 8);
             assert.equal(result.timedOut, false);
             assert.equal(result.error, null);
         }
@@ -203,141 +203,103 @@ async function done(page) {
         assert.equal(boundaries.stopped, 1);
         assert.equal(boundaries.calls, 3);
         assert.equal(boundaries.limited.complete, false);
-        assert.equal(boundaries.exhausted.passes, 9);
-        assert.equal(boundaries.partial.values.cui, expected.cui);
+        assert.equal(boundaries.exhausted.passes, 8);
+        assert.equal(boundaries.partial.values.cui, '');
         assert.equal(boundaries.partial.timedOut, true);
         assert.equal(boundaries.partialStops, 1);
         assert.equal(boundaries.lateIgnored, true);
         console.log('PASS: real OCR corpus, real upscaling, quality warning, deadline and pass budget');
 
-        // UI state regression uses deterministic OCR; the corpus above uses the actual local engine.
-        await page.addInitScript(fakeCamera);
-        await page.goto(base);
-        await page.evaluate(() => {
-            Tesseract.createWorker = async () => ({ terminate: async () => {} });
-            window.analysis = DpiParser.analyze([
-                { names: 'MARIA\\nLUCIA'.replace(/\\n/g, '\n'), surnames: 'PEREZ\\nLOPEZ'.replace(/\\n/g, '\n'), cui: '1234567890101', birth: '17JUL1997', confidence: 95, source: 'a' },
-                { names: 'MARIA\\nLUCIA'.replace(/\\n/g, '\n'), surnames: 'PEREZ\\nLOPEZ'.replace(/\\n/g, '\n'), cui: '1234567890101', birth: '17JUL1997', confidence: 95, source: 'b' }
-            ]);
-            window.oneNameAnalysis = DpiParser.analyze([
-                { names: 'MARIA', surnames: 'PEREZ\\nLOPEZ'.replace(/\\n/g, '\n'), cui: '1234567890101', birth: '17JUL1997', confidence: 95, source: 'a' },
-                { names: 'MARIA', surnames: 'PEREZ\\nLOPEZ'.replace(/\\n/g, '\n'), cui: '1234567890101', birth: '17JUL1997', confidence: 95, source: 'b' }
-            ]);
-            window.threeNameAnalysis = DpiParser.analyze([
-                { names: 'JUAN\\nCARLOS\\nALEJANDRO'.replace(/\\n/g, '\n'), surnames: 'PEREZ\\nLOPEZ'.replace(/\\n/g, '\n'), cui: '1234567890101', birth: '17JUL1997', confidence: 95, source: 'a' },
-                { names: 'JUAN\\nCARLOS\\nALEJANDRO'.replace(/\\n/g, '\n'), surnames: 'PEREZ\\nLOPEZ'.replace(/\\n/g, '\n'), cui: '1234567890101', birth: '17JUL1997', confidence: 95, source: 'b' }
-            ]);
-            window.sharpness = [10, 30, 99, 40, 20];
-            window.frameSamples = 0;
-            DpiOcr.quality = canvas => { if (canvas.testFrame === undefined) canvas.testFrame = frameSamples; return { sharpness: sharpness[frameSamples++] || 0, warning: '' }; };
-            DpiOcr.read = async canvas => {
-                window.readWidth = canvas.width;
-                window.selectedFrame = canvas.testFrame;
-                await new Promise(resolve => setTimeout(resolve, 80));
-                if (window.ocrFailure) throw new Error('Simulated OCR failure');
-                return window.analysis;
-            };
-        });
-        await page.click('#dpi-start');
-        await page.waitForFunction(() => !document.querySelector('#dpi-capture').disabled, null, { timeout: 5000 }).catch(async error => {
-            console.log('Camera diagnostics:', await page.locator('#dpi-status').innerText(), errors);
-            throw error;
-        });
-        assert.match(await page.locator('#dpi-camera-quality').innerText(), /1280 × 720/);
-        await page.click('#dpi-capture');
-        await done(page);
-        assert.equal(await page.inputValue('#cui'), expected.cui);
-        assert.equal(await page.evaluate(() => frameSamples), 6, 'five frames plus accepted-photo quality measurement');
-        assert.equal(await page.evaluate(() => selectedFrame), 2, 'the third frame has the highest sharpness');
-        assert.equal(await page.evaluate(() => fakeStopped), 1);
-        await page.selectOption('#pedestrian-resident', '1');
-        await page.fill('#Primer_Nombre', 'CORREGIDO');
-        await page.evaluate(() => { window.analysis = window.oneNameAnalysis; });
-        await page.click('#dpi-retry');
-        await done(page);
-        assert.equal(await page.inputValue('#Primer_Nombre'), 'CORREGIDO');
-        assert.equal(await page.locator('#Primer_Nombre').getAttribute('data-ocr-state'), 'manual');
-        assert.equal(await page.inputValue('#Segundo_Nombre'), '');
-        assert.equal(await page.locator('#Segundo_Nombre').getAttribute('data-ocr-state'), 'empty');
-        assert.equal(await page.inputValue('#pedestrian-resident'), '1');
-        await page.evaluate(() => { window.analysis = window.threeNameAnalysis; });
-        await page.click('#dpi-retry');
-        await done(page);
-        assert.equal(await page.inputValue('#Primer_Nombre'), 'CORREGIDO');
-        assert.equal(await page.inputValue('#Segundo_Nombre'), 'CARLOS ALEJANDRO');
-        await page.evaluate(() => { window.ocrFailure = true; });
-        await page.click('#dpi-retry');
-        await done(page);
-        assert.equal(await page.inputValue('#Primer_Nombre'), 'CORREGIDO');
-        assert.equal(await page.inputValue('#Segundo_Nombre'), 'CARLOS ALEJANDRO');
-        assert.equal(await page.inputValue('#cui'), expected.cui);
-        assert.match(await page.locator('#dpi-status').innerText(), /manualmente/);
-        assert.equal(await page.locator('#dpi-preview').isVisible(), true);
-        await page.evaluate(() => { window.ocrFailure = false; });
-        await page.click('#dpi-edit');
-        await page.waitForFunction(() => !document.querySelector('#dpi-use-crop').disabled);
-        await page.click('#dpi-straighten-left');
-        await page.click('#dpi-straighten-right');
-        await page.click('#dpi-cancel-crop');
-        assert.equal(await page.inputValue('#Primer_Nombre'), 'CORREGIDO');
-        await page.click('#dpi-retake');
-        await page.click('#dpi-start');
-        await page.waitForFunction(() => !document.querySelector('#dpi-capture').disabled);
-        await page.evaluate(() => { window.analysis = DpiParser.analyze([]); });
-        await page.click('#dpi-capture');
-        await done(page);
-        for (const field of fieldNames) assert.equal(await page.inputValue('#' + field), '', 'new photo clears ' + field);
-        assert.equal(await page.inputValue('#pedestrian-resident'), '1');
-        assert.match(await page.locator('#cui-ocr').innerText(), /Complete/);
-        for (const size of [{ width: 390, height: 844 }, { width: 820, height: 1180 }]) {
-            await page.setViewportSize(size);
-            assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
-        }
-        console.log('PASS: burst capture, retry, manual edits, failure recovery, crop cancellation and new photo reset');
 
-        // Real native-image -> Cropper -> local OCR -> client save contract, with no database writes.
+        // Native photo, real OCR, immutable fields and strict save gating.
         await page.goto(base);
         await page.addScriptTag({ content: 'window.syntheticDpi=' + syntheticDpi.toString() });
-        const photo = await page.evaluate(() => syntheticDpi({ width: 1200 }).toDataURL('image/png').split(',')[1]);
-        await page.locator('#dpi-native-file').setInputFiles({ name: 'dpi-sintetico.png', mimeType: 'image/png', buffer: Buffer.from(photo, 'base64') });
+        assert.equal(await page.locator('#Fecha_nac').count(),0);
+        await page.evaluate(()=>{ const read=DpiOcr.read; DpiOcr.read=async(...args)=>{const result=await read(...args); window.uiOcrResult=result; return result;}; });
+        const photo = await page.evaluate(() => syntheticDpi({ width:3200 }).toDataURL('image/jpeg',0.95).split(',')[1]);
+        await page.locator('#dpi-native-file').setInputFiles({ name:'android-photo.jpg',mimeType:'image/jpeg',buffer:Buffer.from(photo,'base64') });
         await page.waitForFunction(() => !document.querySelector('#dpi-use-crop').disabled);
+        assert.ok(await page.evaluate(()=>document.querySelector('#dpi-crop-image').naturalWidth)>2400,'original photo retains detail before cropping');
         await page.click('#dpi-use-crop');
-        await done(page);
-        for (const field of fieldNames) assert.equal(await page.inputValue('#' + field), expected[field], 'actual UI OCR: ' + field);
-        await page.fill('#Primer_Nombre', 'CORREGIDO');
-        await page.click('#dpi-retry');
-        await done(page);
-        assert.equal(await page.inputValue('#Primer_Nombre'), 'CORREGIDO');
-        await page.click('#dpi-edit');
-        await page.waitForFunction(() => !document.querySelector('#dpi-use-crop').disabled);
-        await page.click('#dpi-use-crop');
-        await done(page);
-        assert.equal(await page.inputValue('#Primer_Nombre'), 'CORREGIDO');
-        assert.equal(await page.inputValue('#cui'), expected.cui);
-        await page.selectOption('#pedestrian-resident', '1');
-        let saves = 0;
-        await page.route('**/save', route => {
-            const request = route.request();
-            const body = request.postDataBuffer().toString('latin1');
-            assert.equal(request.method(), 'POST');
-            assert.match(request.headers()['content-type'], /multipart\/form-data/);
-            assert.match(body, /name="photo_dpi"; filename="dpi.jpg"/);
-            assert.match(body, /Content-Type: image\/jpeg/);
-            assert.match(body, /name="Primer_Nombre"\r\n\r\nCORREGIDO/);
-            assert.match(body, /name="cui"\r\n\r\n1234567890101/);
-            saves++;
-            return route.fulfill({ status: saves === 1 ? 503 : 201, contentType: 'application/json',
-                body: JSON.stringify(saves === 1 ? { message: 'Fallo de guardado simulado' } : { redirect_url: base + '/saved' }) });
+        await page.waitForFunction(()=>!document.querySelector('#dpi-review').hidden && document.querySelector('#dpi-crop-panel').hidden && document.querySelector('#dpi-progress').hidden);
+        for(const field of fieldNames) {
+            assert.equal(await page.inputValue('#'+field),expected[field]);
+            assert.equal(await page.locator('#'+field).getAttribute('readonly'),'');
+        }
+        assert.equal(await page.isDisabled('#dpi-save'),true,'resident is required');
+        await page.selectOption('#pedestrian-resident','1');
+        assert.equal(await page.isEnabled('#dpi-save'),true);
+        await page.route('**/saved',route=>route.fulfill({contentType:'text/html',body:'Saved'}));
+        await page.route('**/save',route=>{
+            const body=route.request().postDataBuffer().toString('latin1');
+            assert.ok(!body.includes('name="Fecha_nac"'));
+            assert.match(body,/name="cui"\r\n\r\n1234567890101/);
+            return route.fulfill({status:201,contentType:'application/json',body:JSON.stringify({redirect_url:base+'/saved'})});
         });
-        await page.click('#dpi-save');
-        await page.waitForFunction(() => !document.querySelector('#dpi-errors').hidden);
-        assert.equal(await page.inputValue('#Primer_Nombre'), 'CORREGIDO');
-        assert.equal(await page.locator('#dpi-preview').isVisible(), true);
-        await Promise.all([page.waitForURL('**/saved'), page.click('#dpi-save')]);
-        assert.equal(saves, 2);
-        assert.deepEqual(errors, []);
-        assert.deepEqual(external, []);
-        console.log('PASS: real image upload, crop, local OCR, retry/reframe preserving edits, save failure/retry and local-only requests');
+        await Promise.all([page.waitForURL('**/saved'),page.click('#dpi-save')]);
+
+        for(const orientation of [3,6,8]) {
+            await page.goto(base);
+            await page.addScriptTag({content:'window.syntheticDpi='+syntheticDpi.toString()});
+            const bytes=await page.evaluate(orientation=>{
+                const source=syntheticDpi(),canvas=document.createElement('canvas');
+                canvas.width=orientation===3?source.width:source.height;
+                canvas.height=orientation===3?source.height:source.width;
+                const ctx=canvas.getContext('2d');
+                if(orientation===3){ctx.translate(canvas.width,canvas.height);ctx.rotate(Math.PI);}
+                if(orientation===6){ctx.translate(0,canvas.height);ctx.rotate(-Math.PI/2);}
+                if(orientation===8){ctx.translate(canvas.width,0);ctx.rotate(Math.PI/2);}
+                ctx.drawImage(source,0,0);
+                return canvas.toDataURL('image/jpeg',0.95).split(',')[1];
+            },orientation);
+            const segment=Buffer.alloc(36);
+            segment.writeUInt16BE(0xffe1,0);segment.writeUInt16BE(34,2);segment.write('Exif\0\0',4,'binary');
+            segment.write('II',10);segment.writeUInt16LE(42,12);segment.writeUInt32LE(8,14);
+            segment.writeUInt16LE(1,18);segment.writeUInt16LE(0x112,20);segment.writeUInt16LE(3,22);
+            segment.writeUInt32LE(1,24);segment.writeUInt16LE(orientation,28);
+            const jpeg=Buffer.from(bytes,'base64'),file=Buffer.concat([jpeg.subarray(0,2),segment,jpeg.subarray(2)]);
+            await page.locator('#dpi-native-file').setInputFiles({name:'exif.jpg',mimeType:'image/jpeg',buffer:file});
+            await page.waitForFunction(()=>!document.querySelector('#dpi-use-crop').disabled);
+            await page.click('#dpi-use-crop');
+            await page.waitForFunction(()=>!document.querySelector('#dpi-review').hidden && document.querySelector('#dpi-crop-panel').hidden && document.querySelector('#dpi-progress').hidden);
+            for(const field of fieldNames)assert.equal(await page.inputValue('#'+field),expected[field],'EXIF '+orientation+' '+field);
+        }
+        console.log('PASS EXIF 90, 180 and 270 degree native JPEG orientations');
+        await page.goto(base);
+        await page.evaluate(()=>{
+            Tesseract.createWorker=async()=>({terminate:async()=>{}});
+            DpiOcr.read=async(canvas,worker,options)=>{
+                const result=DpiParser.analyze([{names:'ANA',confidence:99,source:'one'}]);
+                options.onAnalysis(result);
+                return result;
+            };
+        });
+        await page.locator('#dpi-native-file').setInputFiles({name:'uncertain.jpg',mimeType:'image/jpeg',buffer:Buffer.from(photo,'base64')});
+        await page.waitForFunction(()=>!document.querySelector('#dpi-use-crop').disabled);
+        await page.click('#dpi-use-crop');
+        await page.waitForFunction(()=>!document.querySelector('#dpi-review').hidden && document.querySelector('#dpi-crop-panel').hidden && document.querySelector('#dpi-progress').hidden);
+        await page.selectOption('#pedestrian-resident','1');
+        assert.equal(await page.isDisabled('#dpi-save'),true);
+        assert.equal(await page.inputValue('#Primer_Nombre'),'');
+        assert.match(await page.locator('#dpi-status').innerText(),/otra foto/);
+        assert.deepEqual(errors,[]);
+        assert.deepEqual(external,[]);
+
+        await page.goto(base);
+        await page.clock.install();
+        await page.evaluate(()=>{ Tesseract.createWorker=()=>new Promise(resolve=>{window.resolveLateWorker=resolve;});window.lateTerminations=0; });
+        await page.locator('#dpi-native-file').setInputFiles({name:'timeout.jpg',mimeType:'image/jpeg',buffer:Buffer.from(photo,'base64')});
+        await page.waitForFunction(()=>!document.querySelector('#dpi-use-crop').disabled);
+        await page.click('#dpi-use-crop');
+        await page.waitForFunction(()=>typeof window.resolveLateWorker==='function');
+        await page.clock.fastForward(30001);
+        await page.waitForFunction(()=>document.querySelector('#dpi-progress').hidden);
+        assert.equal(await page.isDisabled('#dpi-save'),true);
+        await page.evaluate(()=>resolveLateWorker({terminate(){window.lateTerminations++;}}));
+        await page.waitForFunction(()=>window.lateTerminations===1);
+        assert.equal(await page.inputValue('#cui'),'');
+        console.log('PASS native full-resolution photo, real autofill without birth, save gating, uncertain recapture and late worker cleanup');
+
     } finally {
         if (browser) await browser.close();
         await new Promise(resolve => server.close(resolve));

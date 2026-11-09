@@ -97,25 +97,20 @@
                     <div class="col-xl-6">
                         <section class="dpi-step" aria-labelledby="dpi-visitor-title">
                             <h4 id="dpi-visitor-title">2. Revisar los datos</h4>
-                            <p>Corrija lo que sea necesario. La foto y los datos quedan en este dispositivo hasta que guarde.</p>
+                            <p>Los datos confirmados se llenan automáticamente. Si la lectura es dudosa, ajuste el encuadre o tome otra foto.</p>
                             <div class="row">
                                 @foreach (['Primer_Nombre' => ['Primer nombre', 30], 'Segundo_Nombre' => ['Otros nombres', 70], 'Primer_Apellido' => ['Primer apellido', 45], 'Segundo_Apellido' => ['Otros apellidos', 70]] as $field => $definition)
                                     <div class="form-group col-md-6">
                                         <label for="{{ $field }}">{{ $definition[0] }}</label>
-                                        <input type="text" id="{{ $field }}" name="{{ $field }}" maxlength="{{ $definition[1] }}" class="form-control" aria-describedby="{{ $field }}-ocr" @if(in_array($field, ['Primer_Nombre', 'Primer_Apellido'])) required @endif>
+                                        <input type="text" id="{{ $field }}" name="{{ $field }}" maxlength="{{ $definition[1] }}" class="form-control" readonly aria-describedby="{{ $field }}-ocr" @if(in_array($field, ['Primer_Nombre', 'Primer_Apellido'])) required @endif>
                                         <small id="{{ $field }}-ocr" class="dpi-field-status"></small>
                                     </div>
                                 @endforeach
                             </div>
                             <div class="form-group">
                                 <label for="cui">DPI / CUI (13 dígitos)</label>
-                                <input type="text" id="cui" name="cui" class="form-control" inputmode="numeric" pattern="[0-9]{13}" maxlength="13" aria-describedby="cui-ocr" required>
+                                <input type="text" id="cui" name="cui" class="form-control" inputmode="numeric" pattern="[0-9]{13}" maxlength="13" aria-describedby="cui-ocr" readonly required>
                                 <small id="cui-ocr" class="dpi-field-status"></small>
-                            </div>
-                            <div class="form-group">
-                                <label for="Fecha_nac">Fecha de nacimiento</label>
-                                <input type="date" id="Fecha_nac" name="Fecha_nac" class="form-control" max="{{ date('Y-m-d') }}" aria-describedby="Fecha_nac-ocr" required>
-                                <small id="Fecha_nac-ocr" class="dpi-field-status"></small>
                             </div>
                         </section>
                         <section class="dpi-step" aria-labelledby="dpi-resident-title">
@@ -146,7 +141,7 @@
 @section('scripts')
     <script src="{{ asset('vendor/tesseract/tesseract.min.js') }}" defer></script>
     <script src="{{ asset('vendor/cropperjs/cropper.min.js') }}" defer></script>
-    <script src="{{ asset('js/dpi-parser.js') }}" defer></script>
-    <script src="{{ asset('js/dpi-ocr.js') }}" defer></script>
-    <script src="{{ asset('js/pedestrian-visit.js') }}" defer></script>
+    <script src="{{ asset('js/dpi-parser.js') . '?v=' . filemtime(public_path('js/dpi-parser.js')) }}" defer></script>
+    <script src="{{ asset('js/dpi-ocr.js') . '?v=' . filemtime(public_path('js/dpi-ocr.js')) }}" defer></script>
+    <script src="{{ asset('js/pedestrian-visit.js') . '?v=' . filemtime(public_path('js/pedestrian-visit.js')) }}" defer></script>
 @endsection

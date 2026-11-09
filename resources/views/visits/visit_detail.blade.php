@@ -21,7 +21,7 @@
                             {{ $visits->Primer_Apellido }}
                             {{ $visits->Segundo_Apellido }}</a><br>
                         DPI: {{ $visits->cui }} <br>
-                        Fecha Nacimiento: {{ $visits->Fecha_nac }}
+                        @if ($visits->Fecha_nac) Fecha Nacimiento: {{ $visits->Fecha_nac }} @endif
                     </div>
                 </div><br>
                 <hr><br>

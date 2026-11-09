@@ -6,9 +6,9 @@
 
     const fallback = {
         cui: [0.015, 0.19, 0.38, 0.20], names: [0.28, 0.19, 0.48, 0.22],
-        surnames: [0.28, 0.34, 0.48, 0.25], birth: [0.28, 0.65, 0.48, 0.25]
+        surnames: [0.28, 0.34, 0.48, 0.25]
     };
-    const titles = { names: 'nombres', surnames: 'apellidos', cui: 'CUI', birth: 'nacimiento' };
+    const titles = { names: 'nombres', surnames: 'apellidos', cui: 'CUI' };
 
     function scale(source, width, upscale) {
         const sourceWidth = source.naturalWidth || source.width;
@@ -150,20 +150,6 @@
         return candidates.sort((a, b) => a.words.length - b.words.length || a.bbox.y0 - b.bbox.y0 || a.bbox.x0 - b.bbox.x0);
     }
 
-    function dateWords(rows) {
-        const candidates = [];
-        rows.forEach((row, rowIndex) => {
-            for (let start = 0; start < row.words.length; start++) {
-                for (let end = start; end < row.words.length; end++) {
-                    const words = row.words.slice(start, end + 1);
-                    const value = parser.date(words.map(word => word.text).join(' '));
-                    if (value) candidates.push({ rowIndex, words, bbox: bounds(words), value });
-                }
-            }
-        });
-        return candidates.sort((a, b) => a.words.length - b.words.length || a.bbox.y0 - b.bbox.y0 || a.bbox.x0 - b.bbox.x0);
-    }
-
     function textForWords(rows, selected, group) {
         const selectedRows = new Map();
         selected.slice().sort((a, b) => a.bbox.y0 - b.bbox.y0 || a.bbox.x0 - b.bbox.x0).forEach(word => {
@@ -188,9 +174,6 @@
             const candidates = numericWords(rows);
             const candidate = candidates.find(item => item.value === target) || candidates[0];
             if (candidate) { selected = candidate.words; text = candidate.value; }
-        } else if (group === 'birth') {
-            const candidate = dateWords(rows)[0];
-            if (candidate) selected = candidate.words;
         } else {
             selected = rows.flatMap(row => row.words).filter(word => !headerWords.has(word) && validNameWord(word));
             const typicalHeight = upperQuartile(selected.map(word => word.bbox.y1 - word.bbox.y0));
@@ -206,7 +189,6 @@
         const headerWords = new Set(headers.flatMap(header => header.words));
         const cuiCandidates = numericWords(rows);
         const pageCui = parser.cui(data.text || '');
-        const birthCandidates = dateWords(rows);
         const output = {};
         for (const [group, box] of Object.entries(fallback)) {
             const anchor = headers.find(line => line.kind === group);
@@ -222,7 +204,7 @@
                     .sort((a, b) => a.bbox.y0 - b.bbox.y0)[0];
                 top = anchor.bbox.y0 - letterHeight * 0.25;
                 bottom = next ? next.bbox.y0 - letterHeight * 0.2 :
-                    Math.min(height, Math.max(bottom, top + height * (group === 'cui' || group === 'birth' ? 0.09 : 0.14)));
+                    Math.min(height, Math.max(bottom, top + height * (group === 'cui' ? 0.09 : 0.14)));
             }
             let selected = [];
             let selectedText = '';
@@ -232,10 +214,6 @@
                         (!next || item.bbox.y0 < next.bbox.y0))));
                 const candidate = candidates.find(item => item.value === pageCui) || candidates[0];
                 if (candidate) { selected = candidate.words; selectedText = candidate.value; }
-            } else if (group === 'birth') {
-                const candidate = birthCandidates.find(item => item.bbox.y1 >= (anchor ? anchor.bbox.y0 : top) && item.bbox.y0 < bottom &&
-                    item.bbox.x0 >= left && item.bbox.x0 <= right);
-                if (candidate) selected = candidate.words;
             } else {
                 const candidateRows = rows.map((row, rowIndex) => ({ row, rowIndex })).filter(({ row }) =>
                     row.bbox.y1 >= top && row.bbox.y0 < bottom);
@@ -350,7 +328,7 @@
     async function read(source, worker, options) {
         options = options || {};
         const deadline = Date.now() + Math.min(30000, options.timeoutMs === undefined ? 30000 : options.timeoutMs);
-        const maxPasses = Math.min(9, options.maxPasses === undefined ? 9 : options.maxPasses);
+        const maxPasses = Math.min(8, options.maxPasses === undefined ? 8 : options.maxPasses);
         const samples = [];
         let passes = 0, timedOut = false, error = null;
         let analysis = parser.analyze(samples);
@@ -380,32 +358,39 @@
         try {
             const full = await recognize(input, 11);
             if (!full) return Object.assign(analysis, { passes, timedOut, error });
-            const boxes = regions(full.data, input.width, input.height);
-            const initial = { source: 'document', confidence: {}, clipped: {} };
-            for (const group of Object.keys(fallback)) {
-                // A full-page date without its birth label is never trusted as a birth date.
-                if (boxes[group].anchored) {
-                    initial[group] = boxes[group].text;
-                    initial.confidence[group] = boxes[group].confidence;
-                    initial.clipped[group] = boxes[group].clipped;
+            let boxes = regions(full.data, input.width, input.height);
+            function addDocument(source, currentBoxes) {
+                const sample = { source, confidence: {}, clipped: {}, unanchored: {} };
+                for (const group of Object.keys(fallback)) {
+                    const box = currentBoxes[group];
+                    sample[group] = box.text;
+                    sample.confidence[group] = box.confidence;
+                    sample.clipped[group] = box.clipped;
+                    sample.unanchored[group] = !box.anchored;
+                }
+                samples.push(sample);
+                if (options.onSample) options.onSample(sample, currentBoxes);
+                analysis = parser.analyze(samples);
+                if (options.onAnalysis) options.onAnalysis(analysis);
+            }
+            addDocument('document', boxes);
+            if (Object.values(boxes).some(box => !box.anchored)) {
+                const alternative = await recognize(preprocess(input, false), 3);
+                if (alternative) {
+                    const other = regions(alternative.data, input.width, input.height);
+                    addDocument('document-alternative', other);
+                    for (const group of Object.keys(fallback)) {
+                        if (other[group].anchored && (!boxes[group].anchored || other[group].confidence > boxes[group].confidence)) boxes[group] = other[group];
+                    }
                 }
             }
-            // CUI is uniquely recognizable even when its small header was missed.
-            if (!initial.cui) {
-                initial.cui = boxes.cui.text || parser.cui(full.data.text);
-                initial.confidence.cui = boxes.cui.text ? boxes.cui.confidence : 0;
-                initial.clipped.cui = boxes.cui.clipped;
-            }
-            samples.push(initial);
-            if (options.onSample) options.onSample(initial, boxes);
-            analysis = parser.analyze(samples);
 
             for (let attempt = 0; attempt < 2; attempt++) {
                 for (const group of Object.keys(fallback)) {
                     if (analysis.groups[group].status === 'recognized' || passes >= maxPasses) continue;
                     const image = preprocess(crop(input, boxes[group]), attempt === 1);
-                    const single = group === 'cui' || group === 'birth';
-                    const whitelist = group === 'cui' ? '0123456789' : group === 'birth' ? '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ/.- ' : '';
+                    const single = group === 'cui';
+                    const whitelist = group === 'cui' ? '0123456789' : '';
                     const result = await recognize(image, single ? 7 : 6, group, whitelist);
                     if (!result) continue;
                     const selected = selectCrop(result.data, group);
@@ -413,11 +398,11 @@
                     const clipped = selected.words.some(word => word.bbox.x0 <= 3 || word.bbox.x1 >= image.width - 3);
                     const sample = { [group]: selected.text, source: group + '-' + attempt, confidence, clipped,
                         confidenceMissing: group === 'cui' && confidence === 0,
-                        unanchored: group === 'birth' && !boxes[group].anchored &&
-                            !result.data.text.split(/\r?\n/).some(line => { const header = parser.label(line); return header && header.kind === 'birth'; }) };
+                        unanchored: !boxes[group].anchored };
                     samples.push(sample);
                     if (options.onSample) options.onSample(sample);
                     analysis = parser.analyze(samples);
+                    if (options.onAnalysis) options.onAnalysis(analysis);
                 }
             }
         } catch (failure) {

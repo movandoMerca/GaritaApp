@@ -121,9 +121,10 @@ El healthcheck debe responder `ok`.
 
 En **Visita peatonal**, abra la cámara dentro de la página (también admite
 DroidCam en PC) o tome la foto con el teléfono/tablet. Ajuste y gire el DPI si hace falta; luego
-revise nombres, apellidos, CUI y nacimiento, seleccione al residente por nombre
-o código de casa y guarde. Puede repetir la captura o completar los datos
-manualmente si la lectura falla. Se conserva la foto del DPI.
+revise los nombres, apellidos y CUI confirmados automáticamente, seleccione al residente
+y guarde. La fecha de nacimiento ya no se solicita ni se guarda en visitas
+peatonales nuevas. Si la lectura es dudosa, ajuste el encuadre o tome otra foto;
+Guardar permanece bloqueado. Se conserva la foto del DPI.
 
 La vista en vivo requiere HTTPS o localhost. Si se abre por HTTP mediante una
 IP local, use **Tomar foto del DPI**; el navegador abrirá la cámara nativa o el
@@ -136,15 +137,17 @@ La captura en vivo toma cinco fotogramas y elige el más nítido. Se muestra la
 resolución real de la cámara y del DPI: si DroidCam entrega una imagen pequeña,
 aumente su resolución y acerque la tarjeta al marco. El OCR conserva la imagen
 sin la compresión del archivo de guardado, localiza las secciones por sus
-rótulos y compara lecturas por campo. Hace hasta nueve pasadas, con un límite
+rótulos y compara lecturas por campo. Hace hasta ocho pasadas, con un límite
 de 30 segundos después de cargar el motor.
 
-**Reintentar lectura** usa la misma foto y respeta los campos editados a mano.
+**Reintentar lectura** usa la misma foto y vuelve a verificar todos los datos.
 **Ajustar encuadre** permite recortar, girar y enderezar en pasos de un grado.
 Una foto nueva limpia los datos del DPI anterior y conserva el residente.
 Los campos dudosos o pendientes se señalan en el formulario; una lectura
-parcial no se presenta como completa y permite corregir los datos antes de
-guardar.
+parcial solicita otra captura y bloquea el guardado. Los campos de identidad
+son de solo lectura. Las fotos nativas conservan su resolución hasta el recorte
+y se normalizan según su orientación EXIF. La carga del motor tiene un límite
+adicional de 30 segundos.
 
 Para generar PDF con fotografías PNG, PHP debe tener GD habilitado (Docker ya
 lo incluye). En Laragon configure `upload_max_filesize=8M` y `post_max_size=20M`
@@ -255,6 +258,8 @@ La prueba independiente de OCR no requiere Laravel ni MySQL:
 
 ```bash
 node tests/browser/dpi-ocr.cjs
+# Integración DPI sin fecha de nacimiento, contra la instancia aislada:
+node tests/browser/pedestrian-dpi-autofill.cjs
 ```
 
 Requiere `playwright-core` y Chromium. `PLAYWRIGHT_MODULE` permite usar una

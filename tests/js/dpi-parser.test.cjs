@@ -21,7 +21,7 @@ FECHA DE NACIMIENTO / DATE OF BIRTH
 FIRMA / HOLDER SIGNATURE
 090877`), {
         Primer_Nombre: 'MARÍA', Segundo_Nombre: 'LUCÍA', Primer_Apellido: 'PÉREZ', Segundo_Apellido: 'LÓPEZ',
-        cui: '1234567890101', Fecha_nac: '1990-08-09'
+        cui: '1234567890101'
     });
 });
 test('extracts OCR regions and keeps compound surnames printed on separate lines', () => {
@@ -30,7 +30,6 @@ test('extracts OCR regions and keeps compound surnames printed on separate lines
     assert.equal(result.Segundo_Nombre, 'MARÍA');
     assert.equal(result.Primer_Apellido, 'DE LEÓN');
     assert.equal(result.Segundo_Apellido, 'LÓPEZ');
-    assert.equal(result.Fecha_nac, '1990-08-09');
 });
 
 test('distributes one, two and three names consistently across OCR rows', () => {
@@ -75,7 +74,6 @@ test('rejects corrupted headers as surnames and reads values on the label line',
     assert.equal(result.Segundo_Nombre, 'LUCÍA');
     assert.equal(result.Primer_Apellido, 'PEÑA');
     assert.equal(result.Segundo_Apellido, 'DE LEÓN');
-    assert.equal(result.Fecha_nac, '1997-07-17');
 });
 
 test('discards neighboring data before a region label and preserves compound surnames', () => {
@@ -86,12 +84,6 @@ test('discards neighboring data before a region label and preserves compound sur
     assert.equal(parser.extract({ names: 'ANA MARÍA\nLUISA' }).Segundo_Nombre, 'MARÍA LUISA');
 });
 
-test('birth extraction never uses issue dates, country of birth, invalid or future dates', () => {
-    assert.equal(parser.extract('FECHA DE EMISIÓN\n15JUN2023').Fecha_nac, '');
-    assert.equal(parser.extract('PAÍS DE NACIMIENTO\nGTM\nFECHA DE EMISIÓN\n15JUN2023').Fecha_nac, '');
-    assert.equal(parser.extract({ birth: '31FEB1997' }).Fecha_nac, '');
-    assert.equal(parser.extract({ birth: '17JUL2997' }).Fecha_nac, '');
-});
 
 test('corrects CUI digit confusions without concatenating unrelated lines or numbers', () => {
     assert.equal(parser.cui('I234 56789 O101'), '1234567890101');
@@ -120,19 +112,6 @@ test('agreement from separate passes confirms data; repeated copies of one pass 
     assert.equal(result.fields.cui.agreement, 2);
 });
 
-test('contradictory dates and clipped candidates remain visibly doubtful', () => {
-    const result = parser.analyze([
-        { birth: '17JUL1997', confidence: 92, source: 'original' },
-        { birth: '07JUL1997', confidence: 90, source: 'contrast' },
-        { birth: '17JUL1997', confidence: 92, source: 'binary' }
-    ]);
-    assert.equal(result.values.Fecha_nac, '1997-07-17');
-    assert.equal(result.fields.Fecha_nac.status, 'review');
-    assert.equal(result.fields.Fecha_nac.conflict, true);
-    const clipped = parser.analyze([{ names: 'MARC', confidence: 99, clipped: true, source: 'one' }, { names: 'MARC', confidence: 99, clipped: true, source: 'two' }]);
-    assert.equal(clipped.fields.Primer_Nombre.status, 'review');
-    assert.equal(clipped.complete, false);
-});
 
 test('zero-confidence numeric OCR corroborates an existing strong CUI without inventing confidence', () => {
     const numeric = { cui: '1234567890101', confidence: 0, confidenceMissing: true, source: 'numeric' };
@@ -143,16 +122,24 @@ test('zero-confidence numeric OCR corroborates an existing strong CUI without in
     assert.equal(parser.analyze([{ ...numeric, source: 'document', confidence: 92 }, { ...numeric, clipped: true }]).fields.cui.status, 'review');
 });
 
-test('multiple birth dates in one region cannot be silently confirmed by repetition', () => {
-    const sample = { birth: '17JUL1997 07JUL1997', confidence: 95, source: 'first' };
-    const result = parser.analyze([sample, { ...sample, source: 'second' }]);
-    assert.equal(result.fields.Fecha_nac.status, 'review');
-    assert.equal(result.fields.Fecha_nac.conflict, true);
-    const labelled = { text: 'FECHA DE NACIMIENTO: 17JUL1997\nFECHA DE EMISIÓN: 15JUN2023', confidence: 95, source: 'first' };
-    assert.equal(parser.analyze([labelled, { ...labelled, source: 'second' }]).fields.Fecha_nac.status, 'recognized');
-});
 
-test('a date from an unlabelled fallback region always requires review', () => {
-    const sample = { birth: '17JUL1997', confidence: 99, unanchored: true, source: 'first' };
-    assert.equal(parser.analyze([sample, { ...sample, source: 'second' }]).fields.Fecha_nac.status, 'review');
+
+test('birth is excluded while birth labels still delimit name sections', () => {
+ const result = parser.extract('NOMBRE: ANA\nAPELLIDOS: PEREZ\nFECHA DE NACIMIENTO\n17JUL1997');
+ assert.equal(result.Primer_Nombre, 'ANA');
+ assert.equal(result.Primer_Apellido, 'PEREZ');
+ assert.equal('Fecha_nac' in result, false);
+});
+test('unanchored fallback cannot confirm repeated names or numeric zero-confidence results', () => {
+ const sample={names:'MARCO',cui:'1234567890101',confidence:99,unanchored:true,source:'a'};
+ const result=parser.analyze([sample,{...sample,source:'b'}]);
+ assert.equal(result.complete,false);
+ assert.equal(result.groups.names.status,'review');
+ assert.equal(result.groups.cui.status,'review');
+});
+test('contradictory names and clipped values require recapture', () => {
+ const result=parser.analyze([{names:'ANA',confidence:95,source:'a'},{names:'MARIA',confidence:95,source:'b'}]);
+ assert.equal(result.groups.names.conflict,true);
+ assert.equal(result.groups.names.status,'review');
+ assert.equal(parser.analyze([{names:'ANA',confidence:99,clipped:true}]).complete,false);
 });

@@ -40,7 +40,6 @@ class PedestrianVisitController extends Controller
             'Primer_Apellido' => 'required|string|max:45',
             'Segundo_Apellido' => 'nullable|string|max:70',
             'cui' => 'required|string|regex:/^[0-9]{13}$/',
-            'Fecha_nac' => 'required|date_format:Y-m-d|before_or_equal:today',
             'residente' => ['required', 'integer', Rule::exists('residentes', 'id')->where('estado', '1')],
             'photo_dpi' => 'required|image|mimes:png,jpg,jpeg|max:8192',
         ], [
@@ -60,9 +59,10 @@ class PedestrianVisitController extends Controller
 
             $visit = DB::transaction(function () use ($data, $filename) {
                 $visit = new Visit;
-                foreach (['Primer_Nombre', 'Segundo_Nombre', 'Primer_Apellido', 'Segundo_Apellido', 'cui', 'Fecha_nac'] as $field) {
+                foreach (['Primer_Nombre', 'Segundo_Nombre', 'Primer_Apellido', 'Segundo_Apellido', 'cui'] as $field) {
                     $visit->$field = $data[$field] ?? null;
                 }
+                $visit->Fecha_nac = '';
                 $visit->residente_id = $data['residente'];
                 $visit->tipo_visita = 'peatonal';
                 $visit->es_repartidor = false;
