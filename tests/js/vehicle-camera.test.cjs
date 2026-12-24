@@ -6,7 +6,8 @@ const vm = require('node:vm');
 
 const adapter = fs.readFileSync(path.join(__dirname, '../../public/js/vehicle-visit-camera.js'), 'utf8');
 
-async function initialize({ available, configured, denied = [], failAttempts = {}, blockPermission = false }) {
+async function initialize({ available, configured, denied = [], failAttempts = {}, blockPermission = false,
+    holdDevices = [], waitForInitialization = true }) {
     const roles = ['licencia', 'placa', 'visitante'];
     const dataset = {};
     roles.forEach((role, index) => {
@@ -14,7 +15,8 @@ async function initialize({ available, configured, denied = [], failAttempts = {
         dataset['camera' + suffix] = configured[index];
         dataset['photo' + suffix] = 'true';
     });
-    const listeners = new Map(), opened = [], stopped = [], remainingFailures = { ...failAttempts };
+    const listeners = new Map(), opened = [], stopped = [], reported = [], heldOpens = new Map(),
+        remainingFailures = { ...failAttempts };
     const deniedDevices = new Set(denied);
     let permissionBlocked = blockPermission;
     const videos = roles.map(() => ({ srcObject: null, readyState: 0, videoWidth: 0, videoHeight: 0,
@@ -28,20 +30,27 @@ async function initialize({ available, configured, denied = [], failAttempts = {
             const id = constraints.video?.deviceId?.exact || 'permission';
             opened.push(id);
             if (id === 'permission' && permissionBlocked) throw Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' });
-            if (deniedDevices.has(id)) throw Object.assign(new Error('Camera unavailable'), { name: 'NotReadableError' });
+            if (deniedDevices.has(id)) throw Object.assign(new Error('Camera permission denied'), { name: 'NotAllowedError' });
             if (remainingFailures[id]) {
                 remainingFailures[id]--;
                 throw Object.assign(new Error('Camera busy'), { name: 'NotReadableError' });
             }
-            const track = { readyState: 'live', stop: () => { track.readyState = 'ended'; stopped.push(id); } };
-            return { getTracks: () => [track] };
+            const createStream = () => {
+                const track = { readyState: 'live', stop: () => { track.readyState = 'ended'; stopped.push(id); } };
+                return { getTracks: () => [track] };
+            };
+            if (holdDevices.includes(id)) {
+                return new Promise(resolve => heldOpens.set(id, () => resolve(createStream())));
+            }
+            return createStream();
         },
     } };
     const document = { getElementById: id => id === 'vehicle-camera-status' ? status : id === 'vehicle-camera-retry' ? retry
         : id.startsWith('video') ? videos[Number(id.slice(-1)) - 1] : {} };
     vm.runInNewContext(adapter, { window, navigator, document, HTMLMediaElement: { HAVE_CURRENT_DATA: 2 }, setTimeout,
         Promise, Date, Map, Object, String });
-    window.VehicleVisitCamera.initialize({ querySelector: () => ({ dataset }) }, {}, {});
+    const component = { call: (...arguments_) => { reported.push(arguments_); return Promise.resolve(); } };
+    window.VehicleVisitCamera.initialize({ querySelector: () => ({ dataset }) }, component);
 
     async function waitFor(predicate) {
         const deadline = Date.now() + 2500;
@@ -51,13 +60,18 @@ async function initialize({ available, configured, denied = [], failAttempts = {
         }
     }
 
-    await waitFor(() => retry.hidden === videos.every(video => video.srcObject));
+    if (waitForInitialization) await waitFor(() => retry.hidden === videos.every(video => video.srcObject));
     return {
-        videos, opened, stopped, status, retry,
+        videos, opened, stopped, reported, status, retry,
         leave: () => listeners.get('pagehide')(),
         resume: () => { listeners.get('vehicle:resume-cameras')(); },
+        enableDevice: id => deniedDevices.delete(id),
+        waitForCameras: () => waitFor(() => videos.every(video => video.srcObject)),
         allowPermission: () => { permissionBlocked = false; },
         retryCameras: () => window.dispatchEvent({ type: 'vehicle:retry-cameras' }),
+        reset: generation => window.dispatchEvent({ type: 'vehicle:reset-cameras', detail: { generation } }),
+        waitForHeldDevice: id => waitFor(() => heldOpens.has(id)),
+        releaseDevice: id => heldOpens.get(id)?.(),
     };
 }
 
@@ -105,12 +119,18 @@ test('one available camera remains shared across all three roles', async () => {
     assert.ok(state.videos.every(video => video.srcObject === state.videos[0].srcObject));
 });
 
-test('a failed shared fallback is attempted a limited number of times before showing retry', async () => {
+test('a denied camera is skipped while the operator can retry the shared camera', async () => {
     const state = await initialize({ available: ['a', 'b'], configured: ['old-id', 'old-id', 'old-id'], denied: ['a'] });
-    assert.deepEqual(state.opened.filter(id => id !== 'permission'), ['a', 'a', 'a', 'a']);
+    assert.deepEqual(state.opened.filter(id => id !== 'permission'), ['a']);
     assert.ok(state.videos.every(video => video.srcObject === null));
     assert.equal(state.retry.hidden, false);
     assert.match(state.status.textContent, /licencia, placa, visitante/);
+    assert.equal(JSON.stringify(state.reported.at(-1)), JSON.stringify(['cameraAvailability', 0, ['licencia', 'placa', 'visitante']]));
+    state.enableDevice('a');
+    state.retryCameras();
+    await state.waitForCameras();
+    assert.equal(state.retry.hidden, true);
+    assert.equal(JSON.stringify(state.reported.at(-1)), JSON.stringify(['cameraAvailability', 0, []]));
 });
 
 test('permission denial waits for an operator retry before requesting access again', async () => {
@@ -123,4 +143,15 @@ test('permission denial waits for an operator retry before requesting access aga
     await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(state.opened.filter(id => id === 'permission').length, 2);
     assert.ok(state.videos.every(video => video.srcObject));
+});
+
+test('a new capture does not report cameras as unavailable while they are still opening', async () => {
+    const state = await initialize({ available: ['a'], configured: ['a', 'a', 'a'], holdDevices: ['a'],
+        waitForInitialization: false });
+    await state.waitForHeldDevice('a');
+    state.reset(1);
+    assert.equal(state.reported.length, 0);
+    state.releaseDevice('a');
+    await state.waitForCameras();
+    assert.equal(JSON.stringify(state.reported.at(-1)), JSON.stringify(['cameraAvailability', 1, []]));
 });

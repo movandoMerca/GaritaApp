@@ -43,6 +43,7 @@ class VehicleVisit extends Component
     public $captureGeneration = 0;
     public $photoVersions = [];
     public $capturePending = [];
+    public $unavailableCameraRoles = [];
     public $uploads = [];
     public $status = 'editing';
     public $notice = '';
@@ -202,13 +203,29 @@ class VehicleVisit extends Component
     {
         $this->emit('upload:errored', $name)->self();
         if (preg_match('/\Auploads\.(\d+)\.(licencia|placa|visitante)\z/', $name, $parts)) {
-            $this->cameraFailed((int) $parts[1], [$parts[2]]);
+            $this->captureFailed((int) $parts[1], [$parts[2]]);
         }
     }
 
     public function cameraFailed($generation, array $roles)
     {
-        if ((int) $generation !== $this->captureGeneration) return;
+        if (!$this->recordingVisit() || (int) $generation !== $this->captureGeneration) return;
+        $this->cameraAvailability($generation, $roles);
+        $roles = array_values(array_intersect($roles, $this->unavailableCameraRoles));
+        if (!$roles) return;
+        $this->capturePending = array_values(array_diff($this->capturePending, $roles));
+        $this->addError('fotos', 'No se pudo capturar '.implode(', ', $roles).'. Puede guardar sin esa foto o volver a intentar.');
+    }
+
+    public function cameraAvailability($generation, array $roles)
+    {
+        if (!$this->recordingVisit() || (int) $generation !== $this->captureGeneration) return;
+        $this->unavailableCameraRoles = array_values(array_unique(array_intersect($roles, $this->photoRoles())));
+    }
+
+    public function captureFailed($generation, array $roles)
+    {
+        if (!$this->recordingVisit() || (int) $generation !== $this->captureGeneration) return;
         $roles = array_values(array_intersect($roles, ['licencia', 'placa', 'visitante']));
         if (!$roles) return;
         $this->capturePending = array_values(array_diff($this->capturePending, $roles));
@@ -227,11 +244,13 @@ class VehicleVisit extends Component
         try {
             $payload = $this->payload($retry ? $draft['frozen']['photos'] : ($draft['photos'] ?? []));
             // Validate before freezing so a rejected first submission stays editable.
-            app(VehicleVisitRegistration::class)->validate($payload);
+            app(VehicleVisitRegistration::class)->validate($payload, $this->unavailableCameraRoles);
             $draft = $this->drafts()->freeze($this->ownerId, $this->submissionId, $this->state());
             $this->status = 'pending';
             $this->applyState($draft['frozen']['state']);
-            $result = app(VehicleVisitRegistration::class)->register($this->payload($draft['frozen']['photos']), $this->ownerId);
+            $result = app(VehicleVisitRegistration::class)->register(
+                $this->payload($draft['frozen']['photos']), $this->ownerId, $this->unavailableCameraRoles
+            );
             if ($result['status'] === 200 && isset($result['body']['id'])) {
                 $this->finish($result['body']['id']);
                 return;
@@ -324,6 +343,12 @@ class VehicleVisit extends Component
         abort_unless($this->status === 'editing', 409);
     }
 
+    protected function recordingVisit(): bool
+    {
+        $this->assertOwner();
+        return $this->status === 'editing';
+    }
+
     protected function drafts(): VehicleVisitDrafts { return app(VehicleVisitDrafts::class); }
     protected function state(): array { return $this->only(self::STATE); }
     protected function persistState() { $this->drafts()->edit($this->ownerId, $this->submissionId, $this->state()); }
@@ -334,6 +359,7 @@ class VehicleVisit extends Component
         $this->captureGeneration++;
         $this->photoVersions = [];
         $this->capturePending = [];
+        $this->unavailableCameraRoles = [];
         $this->uploads = [];
         $this->drafts()->resetPhotos($this->ownerId, $this->submissionId, $this->state());
         $this->dispatchBrowserEvent('vehicle:reset-cameras', ['generation' => $this->captureGeneration]);

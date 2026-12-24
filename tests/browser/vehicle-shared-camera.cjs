@@ -12,6 +12,7 @@ async function fakeCamera(settings) {
             const id = constraints.video?.deviceId?.exact || 'permission';
             window.cameraTest.calls.push(id);
             if (settings.deny && id !== 'permission') throw new DOMException('Denied', 'NotAllowedError');
+            if (settings.denied?.includes(id)) throw new DOMException('Camera unavailable', 'NotReadableError');
             const countKey = 'vehicle-camera-starts:' + id;
             const starts = Number(sessionStorage.getItem(countKey) || 0) + 1;
             sessionStorage.setItem(countKey, String(starts));
@@ -40,7 +41,8 @@ async function fakeCamera(settings) {
                 { name: 'two cameras with one shared assignment', devices: ['shared','other'], cameras: ['shared','shared','other'], groups: [0,0,1] },
                 { name: 'three distinct cameras and retry after a second visit opens', devices: ['a','b','c'], cameras: ['a','b','c'], groups: [0,1,2], failOnSecondOpen: 'b' },
                 { name: 'automatic capture waits for camera startup', devices: ['shared'], cameras: ['shared','shared','shared'], groups: [0,0,0], delay: 2000 },
-                { name: 'shared camera fails only one open attempt', devices: ['shared'], cameras: ['shared','shared','shared'], deny: true }
+                { name: 'unavailable shared camera still allows the visit to be saved', devices: ['shared'], cameras: ['shared','shared','shared'], groups: [0,0,0], deny: true },
+                { name: 'only the photo from one unavailable camera is optional', devices: ['a','b','c'], cameras: ['a','b','c'], groups: [0,1,2], denied: ['b'] }
             ];
             for (const [index, settings] of cases.entries()) {
                 const context = await browser.newContext({ viewport: { width: 1366, height: 1000 } });
@@ -61,13 +63,32 @@ async function fakeCamera(settings) {
                     await page.fill('#placa', (channel === 'chrome' ? 'SC' : 'SE') + 'C' + index); await page.fill('#cono','1'); await page.selectOption('#selectResidente','1');
                     await page.fill('#data',code); await page.press('#data','Enter');
                     if (settings.delay) assert.equal(await page.evaluate(()=>!!window.photo1),false,'scan happens before camera is ready');
-                    if (settings.deny) {
-                        await page.getByText(/No se pudo capturar licencia, placa, visitante/).waitFor();
+                    if (settings.deny || settings.denied?.length) {
+                        await page.getByText(/No se pudo capturar/).waitFor();
                         const calls = await page.evaluate(() => window.cameraTest.calls.filter(id => id !== 'permission'));
-                        assert.deepEqual(calls,['shared']);
-                        await page.click('#guardar'); await page.getByText('Revise estos datos antes de guardar:').waitFor();
+                        assert.deepEqual(calls,settings.deny ? ['shared'] : ['a','b','c','b','b','b']);
+                        await page.waitForFunction(expectPartialPhotos => {
+                            const component = document.querySelector('[data-vehicle-visit-component]').__livewire;
+                            const photos = component.data.photoVersions;
+                            return !component.capturePending.length && !component.messageInTransit && !component.updateQueue.length
+                                && (expectPartialPhotos ? photos.licencia && photos.visitante : !Object.keys(photos).length);
+                        }, !settings.deny);
                         assert.equal(await page.locator('#guardar').isEnabled(),true);
-                        assert.equal((await control({})).visits.length,before.visits.length);
+                        await Promise.all([page.waitForURL('**/visit/detailvisit/*'),page.click('#guardar')]);
+                        const after = await control({});
+                        assert.equal(after.visits.length,before.visits.length+1);
+                        assert.equal(after.visit_logs,before.visit_logs+1);
+                        const visit = after.visits.find(row => Number(row.id) === Number(new URL(page.url()).pathname.split('/').pop()));
+                        assert.ok(visit);
+                        const expectedPhotoPaths = settings.deny ? [false,false,false] : [true,false,true];
+                        for (const [photoIndex,column] of ['path_licencia','path_placa','path_visitante'].entries()) {
+                            assert.equal(!!visit[column],expectedPhotoPaths[photoIndex]);
+                            if (visit[column]) {
+                                const image = await context.request.get(base + '/visit/imagen?filename=' + encodeURIComponent(visit[column]));
+                                assert.equal(image.status(),200); assert.match(image.headers()['content-type'],/^image\/jpeg/);
+                            }
+                        }
+                        console.log('PASS '+channel+': photos from unavailable cameras are optional when saving a visit');
                     } else {
                         await page.waitForFunction(() => [1,2,3].every(n => { const v = document.querySelector('#video'+n); return v.videoWidth > 0 && !v.paused; }));
                         const preview = await page.evaluate(() => {

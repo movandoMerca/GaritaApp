@@ -18,7 +18,7 @@ use Throwable;
 /** Shared by the Livewire component and the existing HTTP registration endpoint. */
 class VehicleVisitRegistration
 {
-    public function register(array $data, int $userId): array
+    public function register(array $data, int $userId, array $unavailableCameraRoles = []): array
     {
         try {
             $submissionId = $data['submission_id'] ?? null;
@@ -29,7 +29,7 @@ class VehicleVisitRegistration
                 }
             }
 
-            [$validated, $photos] = $this->validate($data);
+            [$validated, $photos] = $this->validate($data, $unavailableCameraRoles);
 
             return $this->persist($validated, $photos, $userId);
         } catch (ValidationException $exception) {
@@ -48,7 +48,7 @@ class VehicleVisitRegistration
         }
     }
 
-    public function validate(array $data): array
+    public function validate(array $data, array $unavailableCameraRoles = []): array
     {
         if (isset($data['tokens']) && is_array($data['tokens']) && array_key_exists(10, $data['tokens'])) {
             $data['tokens'][10] = null;
@@ -60,6 +60,11 @@ class VehicleVisitRegistration
         $nombreManual = data_get($data, 'nombreManual');
         $esIngresoManual = is_string($nombreManual) && trim($nombreManual) !== '';
         $photoBytes = [];
+        $requiredPhotoRoles = [];
+        if ($enableFotoLicencia && !$esIngresoManual) $requiredPhotoRoles[] = 'licencia';
+        if ($enableFotoPlaca) $requiredPhotoRoles[] = 'placa';
+        if ($enableFotoVisitante) $requiredPhotoRoles[] = 'visitante';
+        $unavailableCameraRoles = array_unique(array_intersect($unavailableCameraRoles, $requiredPhotoRoles));
         $validatePhoto = function ($attribute, $value, $fail) use (&$photoBytes) {
             if (!is_string($value) || !preg_match('#\Adata:image/(png|jpe?g);base64,([A-Za-z0-9+/]+={0,2})\z#iD', $value, $matches)) {
                 $fail('La foto no es válida. Tómela nuevamente antes de guardar.');
@@ -109,15 +114,15 @@ class VehicleVisitRegistration
 
         $rules += $tokenRules;
 
-        if ($enableFotoLicencia && !$esIngresoManual) {
+        if ($enableFotoLicencia && !$esIngresoManual && !in_array('licencia', $unavailableCameraRoles, true)) {
             $rules['photo1'] = ['required', 'string', 'max:6000000', $validatePhoto];
         }
 
-        if ($enableFotoPlaca) {
+        if ($enableFotoPlaca && !in_array('placa', $unavailableCameraRoles, true)) {
             $rules['photo2'] = ['required', 'string', 'max:6000000', $validatePhoto];
         }
 
-        if ($enableFotoVisitante) {
+        if ($enableFotoVisitante && !in_array('visitante', $unavailableCameraRoles, true)) {
             $rules['photo3'] = ['required', 'string', 'max:6000000', $validatePhoto];
         }
 

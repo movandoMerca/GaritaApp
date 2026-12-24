@@ -70,7 +70,7 @@ class VisitRegistrationTest extends TestCase
     {
         $this->get(route('create.visits'))->assertOk()->assertSeeLivewire('vehicle-visit')
             ->assertSee('/livewire/livewire.js', false)->assertSee('selectResidente')->assertSee('data-livewire-input="residente"', false)
-            ->assertSee('select2-bootstrap4.min.css')->assertDontSee('id="residentSearch"', false);
+            ->assertSee('select2-bootstrap4.min.css')->assertSee('vehicle-camera-retry')->assertDontSee('id="residentSearch"', false);
         $this->get(route('create.pedestrian.visits'))->assertOk()->assertDontSee('/livewire/livewire.js', false);
         DB::table('config')->where('id', 1)->update(['enable_fotoplaca' => 1]);
         DB::table('users')->where('id', 1)->update(['camara_id_placa' => null]);
@@ -133,6 +133,39 @@ class VisitRegistrationTest extends TestCase
         $this->uploadVehiclePhoto($component, 'placa');
         $component->call('save')->assertHasNoErrors();
         $this->assertDatabaseCount('visitas', 1);
+    }
+
+    public function test_livewire_allows_only_the_photo_from_an_unavailable_camera_to_be_omitted()
+    {
+        DB::table('config')->where('id', 1)->update([
+            'enable_fotolicencia' => 1, 'enable_fotoplaca' => 1, 'enable_fotovisitante' => 1,
+        ]);
+
+        $missingOtherPhotos = $this->livewireVehicle();
+        $generation = $missingOtherPhotos->get('captureGeneration');
+        $missingOtherPhotos->call('cameraAvailability', $generation, ['placa'])
+            ->call('save')->assertHasErrors(['photo1', 'photo3'])->assertHasNoErrors('photo2')
+            ->assertSet('status', 'editing');
+
+        $directRequest = $this->postJson(route('save.visits'), $this->vehicle([
+            'unavailableCameraRoles' => ['placa'],
+        ]));
+        $directRequest->assertStatus(422)->assertJsonValidationErrors('photo2');
+
+        $component = $this->livewireVehicle();
+        $generation = $component->get('captureGeneration');
+        $component->call('cameraAvailability', $generation, ['placa']);
+        $this->uploadVehiclePhoto($component, 'licencia');
+        $this->uploadVehiclePhoto($component, 'visitante');
+        $submissionId = $component->get('submissionId');
+        $component->call('save')->assertHasNoErrors()->assertSet('status', 'saved');
+
+        $visit = Visit::where('submission_id', $submissionId)->firstOrFail();
+        $this->assertNull($visit->path_placa);
+        $this->assertNotEmpty($visit->path_licencia);
+        $this->assertNotEmpty($visit->path_visitante);
+        Storage::disk('visits')->assertExists($visit->path_licencia);
+        Storage::disk('visits')->assertExists($visit->path_visitante);
     }
 
     public function test_livewire_resident_binding_renders_house_and_clears_inactive_residents()

@@ -11,6 +11,7 @@
         const cameras = Object.fromEntries(roles.map(role => [role, null]));
         const assignedDevices = Object.fromEntries(roles.map(role => [role, null]));
         const streamsByDevice = new Map();
+        const blockedDevices = new Set();
         const enabledRoles = roles.filter(role => form.dataset['photo'+role[0].toUpperCase()+role.slice(1)] === 'true');
         const statusEl = document.getElementById('vehicle-camera-status');
         const retryEl = document.getElementById('vehicle-camera-retry');
@@ -36,14 +37,18 @@
                 statusEl.style.display = missing.length ? '' : 'none';
                 statusEl.textContent = missing.length
                     ? permissionBlocked
-                        ? 'Permita el acceso a la cámara en el navegador y vuelva a intentarlo. Fotos pendientes: '+missing.map(role => roleNames[role]).join(', ')+'.'
-                        : 'No se pudo iniciar la cámara de '+missing.map(role => roleNames[role]).join(', ')+'. Revise el dispositivo e inténtelo de nuevo.'
+                        ? 'Permita el acceso a la cámara en el navegador. Puede guardar sin la foto de '+missing.map(role => roleNames[role]).join(', ')+' o volver a intentarlo.'
+                        : 'No se pudo iniciar la cámara de '+missing.map(role => roleNames[role]).join(', ')+'. Puede guardar sin esa foto o volver a intentarlo.'
                     : '';
             }
             if (retryEl) {
                 retryEl.hidden = missing.length === 0;
                 retryEl.style.display = missing.length ? '' : 'none';
             }
+        }
+
+        function reportCameraAvailability(generation) {
+            component.call('cameraAvailability', generation, missingRoles()).catch(() => {});
         }
 
         function dataUriFile(data, role) {
@@ -56,7 +61,7 @@
         function uploadPhoto(generation, role, data) {
             window[photoFields[role]] = data;
             component.upload('uploads.'+generation+'.'+role, dataUriFile(data, role), () => {},
-                () => component.call('cameraFailed', generation, [role]).catch(() => {}), () => {});
+                () => component.call('captureFailed', generation, [role]).catch(() => {}), () => {});
         }
 
         window.addEventListener('vehicle:reset-cameras', event => {
@@ -77,11 +82,11 @@
                 await new Promise(resolve => setTimeout(resolve, 80));
             }
             if (leftPage || activeGeneration !== generation) return;
-            const failed = [];
+            const unavailable = [], failed = [];
             for (const role of requested) {
                 const video = videoEls[role], canvas = canvasEls[role];
                 if (!cameras[role] || !video.videoWidth || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
-                    failed.push(role);
+                    unavailable.push(role);
                     continue;
                 }
                 try {
@@ -94,7 +99,8 @@
                     uploadPhoto(generation, role, data);
                 } catch (_) { failed.push(role); }
             }
-            if (failed.length) component.call('cameraFailed', generation, failed).catch(() => {});
+            if (unavailable.length) component.call('cameraFailed', generation, unavailable).catch(() => {});
+            if (failed.length) component.call('captureFailed', generation, failed).catch(() => {});
         });
 
         window.addEventListener('pagehide', () => {
@@ -118,6 +124,7 @@
         if (retryEl) retryEl.addEventListener('click', () => {
             permissionBlocked = false;
             permissionGranted = false;
+            blockedDevices.clear();
             openCameras(true);
         });
         window.addEventListener('vehicle:resume-cameras', resumeCameras);
@@ -125,6 +132,7 @@
         window.addEventListener('vehicle:retry-cameras', () => {
             permissionBlocked = false;
             permissionGranted = false;
+            blockedDevices.clear();
             openCameras(true);
         });
 
@@ -160,6 +168,7 @@
 
         async function openMissingCameras(allowPermissionPrompt) {
             if (!enabledRoles.length || leftPage) return;
+            if (permissionBlocked && !allowPermissionPrompt) return;
             media = navigator.mediaDevices;
             if (!media?.getUserMedia || !media.enumerateDevices) return;
             if (!permissionGranted) {
@@ -180,7 +189,7 @@
             const camerasToOpen = new Map();
             for (const role of missingRoles()) {
                 const deviceId = assignedDevices[role];
-                if (!deviceId) continue;
+                if (!deviceId || blockedDevices.has(deviceId)) continue;
                 const stream = streamsByDevice.get(deviceId);
                 if (activeStream(stream)) {
                     attachCamera(role, stream, deviceId);
@@ -201,7 +210,7 @@
                     deviceRoles.forEach(role => attachCamera(role, stream, deviceId));
                 } catch (error) {
                     stream?.getTracks().forEach(track => track.stop());
-                    if (error?.name === 'NotAllowedError' || error?.name === 'SecurityError') permissionBlocked = true;
+                    if (error?.name === 'NotAllowedError' || error?.name === 'SecurityError') blockedDevices.add(deviceId);
                 }
             }
         }
@@ -216,11 +225,13 @@
                 for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
                     if (leftPage) break;
                     await openMissingCameras(manualRetry && attempt === 0);
-                    if (!missingRoles().length || permissionBlocked || attempt === retryDelays.length) break;
+                    const canRetry = missingRoles().some(role => assignedDevices[role] && !blockedDevices.has(assignedDevices[role]));
+                    if (!canRetry || permissionBlocked || attempt === retryDelays.length) break;
                     await new Promise(resolve => setTimeout(resolve, retryDelays[attempt]));
                 }
             })().catch(() => {}).finally(() => {
                 cameraOpening = null;
+                reportCameraAvailability(activeGeneration);
                 showCameraProblem();
             });
             return cameraOpening;

@@ -179,6 +179,12 @@ ingreso manual no dispara esta captura automática; en el ingreso manual se
 conserva la exclusión de la foto de licencia. La captura no registra la visita:
 el operador todavía pulsa **Guardar**.
 
+Si una cámara no abre después de varios intentos, el formulario identifica la
+foto pendiente y ofrece **Reintentar cámaras**. El operador puede guardar la
+visita sin la foto de esa cámara. Las fotos de las cámaras disponibles siguen
+siendo obligatorias cuando la configuración las requiere. Si el navegador
+deniega el permiso, el formulario explica que debe habilitarse antes de reintentar.
+
 Las fotografías se suben mediante Livewire a almacenamiento temporal privado,
 sin incorporar sus bytes al estado serializado del componente. El formulario
 no guarda ni recupera borradores del navegador: recargar o volver a entrar
@@ -337,9 +343,15 @@ Si una cámara configurada ya no está disponible, reutiliza una disponible cuan
 no hay suficientes dispositivos distintos. Al capturar las tres fotos juntas con
 una cámara compartida, las tres corresponden al encuadre de ese momento.
 
+Al abrir una visita nueva, el formulario reintenta cámaras temporalmente
+indisponibles sin reiniciar las que ya están funcionando. La prueba verifica que
+una visita con una foto de cámara ausente se puede guardar y conserva las fotos
+de las otras cámaras. Esa foto ausente queda sin archivo.
+
 La prueba específica verifica una cámara por ID o nombre, cámaras configuradas
-no disponibles, dos cámaras con una asignación compartida, tres cámaras distintas
-y fallo de apertura. Ejecuta Chrome y Edge contra la instancia aislada anterior:
+no disponibles, dos cámaras con una asignación compartida, tres cámaras distintas,
+fallos temporales, guardado sin foto de cámara ausente y dos visitas consecutivas
+con recuperación en la segunda. Ejecuta Chrome y Edge contra la instancia aislada anterior:
 
 ```bash
 node tests/browser/vehicle-shared-camera.cjs
