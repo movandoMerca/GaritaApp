@@ -251,10 +251,15 @@
                             </div>
                         </div>
                         <div class="row">
+                            <div class="col-sm-12 text-center">
+                                <div id="vehicle-camera-status" class="alert alert-warning mt-3" role="status" aria-live="polite" hidden style="display:none"></div>
+                            </div>
                             <div class="col-sm-12 d-flex justify-content-center">
                                 <button wire:click="requestPhotos" type="button" id="capture-btn"
                                     class="btn btn-sm btn-light-info font-weight-bolder text-uppercase mr-2 visit-input" @if (!$config->enable_fotolicencia && !($config->enable_fotoplaca ?? 1) && !$config->enable_fotovisitante) hidden @endif>Tomar
                                     foto</button>
+                                <button type="button" id="vehicle-camera-retry"
+                                    class="btn btn-sm btn-light-warning font-weight-bolder text-uppercase visit-input" hidden style="display:none">Reintentar cámaras</button>
                             </div>
                         </div>
                         </fieldset>

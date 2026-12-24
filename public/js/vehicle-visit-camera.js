@@ -9,8 +9,42 @@
         const videoEls = Object.fromEntries(roles.map((role, i) => [role, document.getElementById('video'+(i+1))]));
         const canvasEls = Object.fromEntries(roles.map((role, i) => [role, document.getElementById('canvas'+(i+1))]));
         const cameras = Object.fromEntries(roles.map(role => [role, null]));
+        const assignedDevices = Object.fromEntries(roles.map(role => [role, null]));
+        const streamsByDevice = new Map();
         const enabledRoles = roles.filter(role => form.dataset['photo'+role[0].toUpperCase()+role.slice(1)] === 'true');
-        let activeGeneration = 0, cameraInitializationComplete = false, cameraOpening = false, leftPage = false;
+        const statusEl = document.getElementById('vehicle-camera-status');
+        const retryEl = document.getElementById('vehicle-camera-retry');
+        const retryDelays = [250, 500, 1000];
+        let activeGeneration = 0, cameraOpening = null, leftPage = false;
+        let permissionGranted = false, permissionBlocked = false;
+        let media;
+
+        const roleNames = {licencia:'licencia', placa:'placa', visitante:'visitante'};
+
+        function activeStream(stream) {
+            return stream && stream.getTracks().some(track => track.readyState !== 'ended');
+        }
+
+        function missingRoles() {
+            return enabledRoles.filter(role => !activeStream(cameras[role]));
+        }
+
+        function showCameraProblem() {
+            const missing = missingRoles();
+            if (statusEl) {
+                statusEl.hidden = missing.length === 0;
+                statusEl.style.display = missing.length ? '' : 'none';
+                statusEl.textContent = missing.length
+                    ? permissionBlocked
+                        ? 'Permita el acceso a la cámara en el navegador y vuelva a intentarlo. Fotos pendientes: '+missing.map(role => roleNames[role]).join(', ')+'.'
+                        : 'No se pudo iniciar la cámara de '+missing.map(role => roleNames[role]).join(', ')+'. Revise el dispositivo e inténtelo de nuevo.'
+                    : '';
+            }
+            if (retryEl) {
+                retryEl.hidden = missing.length === 0;
+                retryEl.style.display = missing.length ? '' : 'none';
+            }
+        }
 
         function dataUriFile(data, role) {
             const comma = data.indexOf(','), mime = data.slice(5, data.indexOf(';'));
@@ -37,7 +71,9 @@
             while (!leftPage && activeGeneration === generation) {
                 const ready = requested.every(role => cameras[role] && videoEls[role].videoWidth && videoEls[role].videoHeight
                     && videoEls[role].readyState >= HTMLMediaElement.HAVE_CURRENT_DATA);
-                if (ready || Date.now() >= deadline || (cameraInitializationComplete && requested.some(role => !cameras[role]))) break;
+                if (ready || Date.now() >= deadline) break;
+                if (requested.some(role => !activeStream(cameras[role]))) await openCameras();
+                if (Date.now() >= deadline) break;
                 await new Promise(resolve => setTimeout(resolve, 80));
             }
             if (leftPage || activeGeneration !== generation) return;
@@ -63,59 +99,139 @@
 
         window.addEventListener('pagehide', () => {
             leftPage = true;
-            new Set(Object.values(cameras)).forEach(stream => stream?.getTracks().forEach(track => track.stop()));
+            new Set(streamsByDevice.values()).forEach(stream => stream.getTracks().forEach(track => track.stop()));
+            streamsByDevice.clear();
+            roles.forEach(role => { cameras[role] = null; videoEls[role].srcObject = null; });
         });
 
         function resumeCameras() {
             leftPage = false;
-            const needsRestart = enabledRoles.some(role => cameras[role]
-                && cameras[role].getTracks().some(track => track.readyState === 'ended'));
-            if (!needsRestart) return;
-            new Set(Object.values(cameras)).forEach(stream => stream?.getTracks().forEach(track => track.stop()));
-            roles.forEach(role => { cameras[role] = null; videoEls[role].srcObject = null; });
-            cameraInitializationComplete = false;
+            enabledRoles.forEach(role => {
+                if (activeStream(cameras[role])) return;
+                cameras[role] = null;
+                videoEls[role].srcObject = null;
+            });
+            if (!missingRoles().length || permissionBlocked) return;
             openCameras();
         }
 
+        if (retryEl) retryEl.addEventListener('click', () => {
+            permissionBlocked = false;
+            permissionGranted = false;
+            openCameras(true);
+        });
         window.addEventListener('vehicle:resume-cameras', resumeCameras);
         window.addEventListener('pageshow', resumeCameras);
+        window.addEventListener('vehicle:retry-cameras', () => {
+            permissionBlocked = false;
+            permissionGranted = false;
+            openCameras(true);
+        });
 
-        async function openCameras() {
-            if (!enabledRoles.length) { cameraInitializationComplete = true; return; }
-            const media = navigator.mediaDevices;
-            if (!media?.getUserMedia || !media.enumerateDevices) { cameraInitializationComplete = true; return; }
-            if (cameraOpening) return;
-            cameraOpening = true;
-            let permission;
-            try {
-                permission = await media.getUserMedia({video:true, audio:false});
-                permission.getTracks().forEach(track => track.stop());
-                permission = null;
-                const devices = (await media.enumerateDevices()).filter(device => device.kind === 'videoinput');
-                const opened = new Map(), assignments = new Map();
-                for (const role of enabledRoles) {
-                    const wanted = form.dataset['camera'+role[0].toUpperCase()+role.slice(1)];
-                    // Device IDs change between origins; keep repeated saved
-                    // assignments shared even when their original ID is missing.
-                    const device = assignments.get(wanted)
-                        || devices.find(item => item.deviceId === wanted || item.label === wanted)
-                        || devices.find(item => !opened.has(item.deviceId)) || devices[0];
-                    if (!device) continue;
-                    if (wanted) assignments.set(wanted, device);
-                    try {
-                        if (!opened.has(device.deviceId)) {
-                            opened.set(device.deviceId, media.getUserMedia({video:{deviceId:{exact:device.deviceId}}, audio:false}));
-                        }
-                        const stream = await opened.get(device.deviceId);
-                        if (leftPage) { stream.getTracks().forEach(track => track.stop()); continue; }
-                        cameras[role] = stream;
-                        videoEls[role].srcObject = stream;
-                        await videoEls[role].play();
-                    } catch (_) { /* PHP reports requested roles when capture is unavailable. */ }
-                }
-            } catch (_) { permission?.getTracks().forEach(track => track.stop()); }
-            finally { cameraInitializationComplete = true; cameraOpening = false; }
+        function assignedCameras(devices) {
+            const configuredAssignments = new Map();
+            const usedDevices = new Set(Object.values(assignedDevices).filter(Boolean));
+            for (const role of enabledRoles) {
+                if (assignedDevices[role]) continue;
+                const wanted = form.dataset['camera'+role[0].toUpperCase()+role.slice(1)];
+                const device = (wanted && (configuredAssignments.get(wanted)
+                    || devices.find(item => item.deviceId === wanted || item.label === wanted)))
+                    || devices.find(item => !usedDevices.has(item.deviceId))
+                    || devices[0];
+                if (!device) continue;
+                assignedDevices[role] = device.deviceId;
+                usedDevices.add(device.deviceId);
+                if (wanted && !configuredAssignments.has(wanted)) configuredAssignments.set(wanted, device);
+            }
         }
+
+        function attachCamera(role, stream, deviceId) {
+            cameras[role] = stream;
+            videoEls[role].srcObject = stream;
+            videoEls[role].play().catch(() => {});
+            if (!stream.__vehicleCameraEndedHandler) {
+                stream.__vehicleCameraEndedHandler = () => {
+                    if (!leftPage) setTimeout(() => openCameras(), 0);
+                };
+                stream.getTracks().forEach(track => track.addEventListener?.('ended', stream.__vehicleCameraEndedHandler, {once:true}));
+            }
+            streamsByDevice.set(deviceId, stream);
+        }
+
+        async function openMissingCameras(allowPermissionPrompt) {
+            if (!enabledRoles.length || leftPage) return;
+            media = navigator.mediaDevices;
+            if (!media?.getUserMedia || !media.enumerateDevices) return;
+            if (!permissionGranted) {
+                if (permissionBlocked && !allowPermissionPrompt) return;
+                let permission;
+                try {
+                    permission = await media.getUserMedia({video:true, audio:false});
+                    permission.getTracks().forEach(track => track.stop());
+                    permissionGranted = true;
+                    permissionBlocked = false;
+                } catch (error) {
+                    permissionBlocked = ['NotAllowedError', 'SecurityError'].includes(error?.name);
+                    return;
+                }
+            }
+            const devices = (await media.enumerateDevices()).filter(device => device.kind === 'videoinput');
+            assignedCameras(devices);
+            const camerasToOpen = new Map();
+            for (const role of missingRoles()) {
+                const deviceId = assignedDevices[role];
+                if (!deviceId) continue;
+                const stream = streamsByDevice.get(deviceId);
+                if (activeStream(stream)) {
+                    attachCamera(role, stream, deviceId);
+                    continue;
+                }
+                if (!camerasToOpen.has(deviceId)) camerasToOpen.set(deviceId, []);
+                camerasToOpen.get(deviceId).push(role);
+            }
+            for (const [deviceId, deviceRoles] of camerasToOpen) {
+                if (leftPage || permissionBlocked) break;
+                let stream;
+                try {
+                    stream = await media.getUserMedia({video:{deviceId:{exact:deviceId}}, audio:false});
+                    if (leftPage) {
+                        stream.getTracks().forEach(track => track.stop());
+                        break;
+                    }
+                    deviceRoles.forEach(role => attachCamera(role, stream, deviceId));
+                } catch (error) {
+                    stream?.getTracks().forEach(track => track.stop());
+                    if (error?.name === 'NotAllowedError' || error?.name === 'SecurityError') permissionBlocked = true;
+                }
+            }
+        }
+
+        async function openCameras(manualRetry = false) {
+            if (manualRetry) {
+                permissionBlocked = false;
+                permissionGranted = false;
+            }
+            if (cameraOpening) return cameraOpening;
+            cameraOpening = (async () => {
+                for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+                    if (leftPage) break;
+                    await openMissingCameras(manualRetry && attempt === 0);
+                    if (!missingRoles().length || permissionBlocked || attempt === retryDelays.length) break;
+                    await new Promise(resolve => setTimeout(resolve, retryDelays[attempt]));
+                }
+            })().catch(() => {}).finally(() => {
+                cameraOpening = null;
+                showCameraProblem();
+            });
+            return cameraOpening;
+        }
+
+        function scheduleCameraRecovery() {
+            if (leftPage || permissionBlocked || cameraOpening) return;
+            openCameras();
+        }
+
+        navigator.mediaDevices?.addEventListener?.('devicechange', scheduleCameraRecovery);
 
         openCameras();
     }
